@@ -1,7 +1,4 @@
--- Misisipi AutoGK ULTRA (OPTIMIZADO - 0 LAG / MEMORY LEAK FIX)
--- Key: KEY-PREMUIN-MISIAUTOGK-SK8ZX
--- Repo: https://github.com/hfcmisisipi-bot/misisipi-autogk
--- Load: loadstring(game:HttpGet("https://raw.githubusercontent.com/hfcmisisipi-bot/misisipi-autogk/main/Source.lua"))()
+
 
 local Players = game:GetService("Players")
 local RunService = game:GetService("RunService")
