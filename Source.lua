@@ -1,0 +1,573 @@
+-- Misisipi AutoGK ULTRA (OPTIMIZADO - 0 LAG / MEMORY LEAK FIX)
+-- Key: KEY-PREMUIN-MISIAUTOGK-SK8ZX
+-- Repo: https://github.com/hfcmisisipi-bot/misisipi-autogk
+-- Load: loadstring(game:HttpGet("https://raw.githubusercontent.com/hfcmisisipi-bot/misisipi-autogk/main/Source.lua"))()
+
+local Players = game:GetService("Players")
+local RunService = game:GetService("RunService")
+local UIS = game:GetService("UserInputService")
+local VIM = game:GetService("VirtualInputManager")
+
+local player = Players.LocalPlayer
+local KEY = "KEY-PREMUIN-MISIAUTOGK-SK8ZX"
+
+local env = _G
+pcall(function() if getgenv then env = getgenv() end end)
+
+-- Limpieza profunda de versiones anteriores para evitar consumo doble
+if type(env.HLHUB_GK_Cleanup) == "function" then
+    pcall(env.HLHUB_GK_Cleanup)
+end
+
+local CFG = {
+    GoalHalfWidth = 25,
+    GoalHeight = 20,
+    MaxDistance = 120,
+    Horizon = 2.0,          -- Reducido de 3.0 a 2.0 (menos cálculos)
+    Step = 1 / 30,          -- Reducido de 1/60 a 1/30 (simulación más ligera)
+
+    LeadLow = 0.15,
+    LeadHigh = 0.20,
+    MinLead = 0.10,
+    MaxLead = 0.40,
+
+    HighThreshold = 1.5,
+    DiveCooldown = 0.15,
+    SideToQPause = 0.025,
+    FastSpeed = 45,
+}
+
+local active = false
+local unlocked = false
+local busy = false
+local tracking = false
+
+local goalPos, goalFwd, goalRight
+local cachedBall, lastScan = nil, 0
+local lastGKUpdate = 0
+local posHistory = {}
+local lastDive = -math.huge
+local actionToken, heldKeys = 0, {}
+local connections, statusLabel = {}, nil
+
+-- RAYCAST OPTIMIZADO (Se crea una sola vez en memoria)
+local rayParams = RaycastParams.new()
+rayParams.FilterType = Enum.RaycastFilterType.Exclude
+rayParams.IgnoreWater = true
+
+local function setStatus(txt)
+    if statusLabel and statusLabel.Parent then statusLabel.Text = txt end
+end
+
+local function bind(sig, fn)
+    local c = sig:Connect(fn)
+    table.insert(connections, c)
+    return c
+end
+
+local function getHRP() return player.Character and player.Character:FindFirstChild("HumanoidRootPart") end
+local function getHum() return player.Character and player.Character:FindFirstChildOfClass("Humanoid") end
+
+local function keyEvent(key, down)
+    if down then
+        if heldKeys[key] then return end
+        pcall(function() VIM:SendKeyEvent(true, key, false, game) end)
+        heldKeys[key] = true
+    elseif heldKeys[key] then
+        pcall(function() VIM:SendKeyEvent(false, key, false, game) end)
+        heldKeys[key] = nil
+    end
+end
+
+local function releaseKeys()
+    keyEvent(Enum.KeyCode.Q, false)
+    keyEvent(Enum.KeyCode.Space, false)
+    keyEvent(Enum.KeyCode.A, false)
+    keyEvent(Enum.KeyCode.D, false)
+end
+
+local function stopTracking()
+    if tracking and getHum() then getHum():Move(Vector3.zero, false) end
+    tracking = false
+end
+
+local function cancelActions()
+    actionToken = actionToken + 1
+    busy = false
+    stopTracking()
+    releaseKeys()
+end
+
+local function lockGoal()
+    local hrp = getHRP()
+    if not hrp then return false end
+    cancelActions()
+    goalPos = hrp.Position
+    local look = hrp.CFrame.LookVector
+    local flat = Vector3.new(look.X, 0, look.Z)
+    if flat.Magnitude < 0.001 then flat = Vector3.new(0, 0, -1) end
+    goalFwd = flat.Unit
+    goalRight = Vector3.new(-goalFwd.Z, 0, goalFwd.X)
+    setStatus("Linea de gol fijada")
+    return true
+end
+
+local function resolveBall(inst)
+    if not inst then return nil end
+    if inst:IsA("BasePart") then return inst end
+    if inst:IsA("Model") then return inst.PrimaryPart or inst:FindFirstChildWhichIsA("BasePart", true) end
+    return nil
+end
+
+local function findBall()
+    if cachedBall and cachedBall:IsDescendantOf(workspace) then return cachedBall end
+    for _, name in ipairs({"Football", "Ball", "SoccerBall"}) do
+        local b = resolveBall(workspace:FindFirstChild(name, true))
+        if b then cachedBall = b; return b end
+    end
+    return nil
+end
+
+local function ballHeld(ball)
+    local p = ball.Parent
+    if p and p:FindFirstChildOfClass("Humanoid") then return true end
+    for _, j in ipairs(ball:GetChildren()) do
+        if j:IsA("Weld") or j:IsA("WeldConstraint") or j:IsA("Motor6D") then
+            local o = j.Part0 == ball and j.Part1 or j.Part0
+            if o and o.Parent and o.Parent:FindFirstChildOfClass("Humanoid") then return true end
+        end
+    end
+    return false
+end
+
+-- PREDICCION OPTIMIZADA
+local function predictCrossing(ball, overrideAhead)
+    if not goalPos or not goalFwd then return nil end
+    local ahead = overrideAhead or 0.3
+    local pos = ball.Position
+    local vel = ball.AssemblyLinearVelocity
+    local plane = goalPos + goalFwd * ahead
+    local prevDist = (pos - plane):Dot(goalFwd)
+
+    if prevDist <= 0 then
+        plane = goalPos
+        prevDist = (pos - plane):Dot(goalFwd)
+        if prevDist <= 0 then return pos + vel * 0.05, 0.05 end
+    end
+
+    local accel = Vector3.new(0, -workspace.Gravity, 0)
+    if #posHistory >= 3 then
+        local p0 = posHistory[#posHistory-2]
+        local p1 = posHistory[#posHistory-1]
+        local p2 = { pos = pos, time = os.clock() }
+
+        local dt1 = p1.time - p0.time
+        local dt2 = p2.time - p1.time
+
+        if dt1 > 0.005 and dt2 > 0.005 then
+            local v1 = (p1.pos - p0.pos) / dt1
+            local v2 = (p2.pos - p1.pos) / dt2
+            local aLat = (v2 - v1) / dt2
+            local aLatFlat = Vector3.new(aLat.X, 0, aLat.Z)
+            if aLatFlat.Magnitude > 150 then aLatFlat = aLatFlat.Unit * 150 end
+            accel = accel + aLatFlat
+        end
+    end
+
+    local radius = math.max(ball.Size.X, ball.Size.Y, ball.Size.Z) * 0.5
+
+    -- Actualizamos el filtro de raycast UNA sola vez por cálculo (no en el bucle)
+    rayParams.FilterDescendantsInstances = {ball, player.Character}
+
+    local groundH, dt = nil, CFG.Step
+    local steps = math.ceil(CFG.Horizon / dt)
+
+    for i = 1, steps do
+        local oldPos = pos
+        vel = vel + accel * dt
+        pos = pos + vel * dt
+
+        -- Raycast cada 8 pasos (antes era cada 4) para ahorrar memoria
+        if i % 8 == 1 or not groundH then
+            local ray = workspace:Raycast(pos + Vector3.new(0, 4, 0), Vector3.new(0, -40, 0), rayParams)
+            groundH = ray and ray.Position.Y or nil
+        end
+
+        if groundH and pos.Y <= groundH + radius then
+            pos = Vector3.new(pos.X, groundH + radius, pos.Z)
+            if vel.Y < -6 then
+                vel = Vector3.new(vel.X * 0.8, -vel.Y * 0.44, vel.Z * 0.8)
+            else
+                local flat = Vector3.new(vel.X, 0, vel.Z)
+                local speed = flat.Magnitude
+                local newSpeed = math.max(0, speed - 13 * dt)
+                flat = speed > 0.001 and flat * (newSpeed / speed) or Vector3.zero
+                vel = flat
+            end
+        end
+
+        local dist = (pos - plane):Dot(goalFwd)
+        if prevDist > 0 and dist <= 0 then
+            local frac = prevDist / (prevDist - dist)
+            return oldPos:Lerp(pos, frac), (i - 1 + frac) * dt
+        end
+        prevDist = dist
+    end
+    return nil
+end
+
+local function executeDive(hrp, hum, ball, target, now, isEmergency)
+    if busy then return end
+    busy = true
+    actionToken = actionToken + 1
+    local token = actionToken
+    lastDive = now
+
+    -- Timer de seguridad para liberar el busy si algo falla
+    local safeTimer = task.delay(0.8, function() if token == actionToken then busy = false end end)
+
+    local high = (target - hrp.Position).Y >= CFG.HighThreshold
+    local bvel = ball.AssemblyLinearVelocity
+    local isFast = Vector3.new(bvel.X, 0, bvel.Z).Magnitude > CFG.FastSpeed
+
+    setStatus(high and "Clavada Alta" or "Clavada Baja")
+
+    task.spawn(function()
+        local sideKey, pushed = nil, false
+        local ok, err = pcall(function()
+            if token ~= actionToken or not active then return end
+
+            local cam = workspace.CurrentCamera
+            local lateralWorld = (target - hrp.Position):Dot(goalRight)
+            local camRight = cam and cam.CFrame.RightVector or hrp.CFrame.RightVector
+            local map = goalRight:Dot(Vector3.new(camRight.X, 0, camRight.Z))
+
+            local pressD = (lateralWorld > 0) == (map > 0)
+
+            if math.abs(lateralWorld) >= 1.0 then
+                if pressD then
+                    sideKey = Enum.KeyCode.D
+                    hum:Move(camRight, false)
+                else
+                    sideKey = Enum.KeyCode.A
+                    hum:Move(-camRight, false)
+                end
+                keyEvent(sideKey, true)
+                pushed = true
+            end
+
+            if not isEmergency and math.abs(lateralWorld) >= 1.0 then
+                task.wait(CFG.SideToQPause)
+            end
+            if token ~= actionToken or not active then return end
+
+            if high then
+                keyEvent(Enum.KeyCode.Space, true)
+                task.wait(0.04)
+                keyEvent(Enum.KeyCode.Q, true)
+                task.wait(0.15)
+                keyEvent(Enum.KeyCode.Q, false)
+                keyEvent(Enum.KeyCode.Space, false)
+            else
+                keyEvent(Enum.KeyCode.Q, true)
+                task.wait(0.10)
+                keyEvent(Enum.KeyCode.Q, false)
+                if isFast then
+                    task.wait(0.02)
+                    keyEvent(Enum.KeyCode.Q, true)
+                    task.wait(0.08)
+                    keyEvent(Enum.KeyCode.Q, false)
+                end
+            end
+        end)
+
+        if token == actionToken then
+            keyEvent(Enum.KeyCode.Q, false)
+            keyEvent(Enum.KeyCode.Space, false)
+            if sideKey then keyEvent(sideKey, false) end
+            if pushed then stopTracking() end
+            busy = false
+        end
+        if not ok then
+            releaseKeys()
+            if token == actionToken then busy = false end
+            warn("[Misisipi AutoGK]", err)
+        end
+    end)
+end
+
+local function updateGK()
+    if not active or busy then return end
+    local hrp, hum = getHRP(), getHum()
+    if not hrp or not hum or hum.Health <= 0 then return end
+    if not goalPos then if not lockGoal() then return end end
+
+    local now = os.clock()
+    if now - lastScan > 0.1 then cachedBall = nil; lastScan = now end
+    local ball = findBall()
+    if not ball or ballHeld(ball) then
+        posHistory = {}
+        stopTracking()
+        return
+    end
+
+    table.insert(posHistory, { pos = ball.Position, time = now })
+    if #posHistory > 6 then table.remove(posHistory, 1) end
+
+    local crossing, arrival = predictCrossing(ball)
+    if not crossing then stopTracking(); return end
+
+    local goalX = (crossing - goalPos):Dot(goalRight)
+    local goalY = crossing.Y - goalPos.Y
+    if math.abs(goalX) > CFG.GoalHalfWidth or goalY > CFG.GoalHeight or goalY < -5 then
+        stopTracking(); return
+    end
+
+    local lateralError = (crossing - hrp.Position):Dot(goalRight)
+    local high = (crossing.Y - hrp.Position.Y) >= CFG.HighThreshold
+
+    local vel = ball.AssemblyLinearVelocity
+    local speed = Vector3.new(vel.X, 0, vel.Z).Magnitude
+    local distToGoal = (ball.Position - goalPos).Magnitude
+
+    -- Filtro anti-regate (no tirarse en medio campo)
+    if distToGoal > 55 and speed < 45 then
+        if math.abs(lateralError) > 0.5 then
+            hum:Move(goalRight * (lateralError > 0 and 1 or -1), false)
+            tracking = true
+        else
+            stopTracking()
+        end
+        return
+    end
+
+    if arrival > 0.8 then
+        if math.abs(lateralError) > 0.5 then
+            hum:Move(goalRight * (lateralError > 0 and 1 or -1), false)
+            tracking = true
+        else
+            stopTracking()
+        end
+        return
+    end
+
+    local ping = 0
+    pcall(function() ping = player:GetNetworkPing() end)
+
+    local baseLead = high and CFG.LeadHigh or CFG.LeadLow
+    if speed > 70 then baseLead = baseLead + 0.05 end
+
+    local lead = math.clamp(baseLead + ping, CFG.MinLead, CFG.MaxLead)
+
+    if arrival > lead then
+        if math.abs(lateralError) > 0.5 then
+            hum:Move(goalRight * (lateralError > 0 and 1 or -1), false)
+            tracking = true
+        else
+            stopTracking()
+        end
+        return
+    end
+
+    stopTracking()
+    if now - lastDive < CFG.DiveCooldown then return end
+
+    executeDive(hrp, hum, ball, crossing, now, arrival < 0.15)
+end
+
+-- ==========================================
+-- UI (Interfaz Ocultable)
+-- ==========================================
+local gui = Instance.new("ScreenGui")
+gui.Name = "Misisipi AutoGK ULTRA"
+gui.ResetOnSpawn = false
+gui.Parent = player:WaitForChild("PlayerGui")
+
+local frame = Instance.new("Frame")
+frame.Size = UDim2.new(0, 300, 0, 200)
+frame.Position = UDim2.new(0.5, -150, 0.2, 0)
+frame.BackgroundColor3 = Color3.fromRGB(20, 25, 35)
+frame.Active = true
+frame.Parent = gui
+Instance.new("UICorner").Parent = frame
+
+local title = Instance.new("TextLabel")
+title.Size = UDim2.new(1, -40, 0, 40)
+title.Position = UDim2.new(0, 10, 0, 0)
+title.BackgroundTransparency = 1
+title.Text = "Misisipi AutoGK ULTRA"
+title.TextColor3 = Color3.fromRGB(100, 200, 255)
+title.Font = Enum.Font.GothamBold
+title.TextSize = 18
+title.TextXAlignment = Enum.TextXAlignment.Left
+title.Parent = frame
+
+local closeBtn = Instance.new("TextButton")
+closeBtn.Size = UDim2.new(0, 30, 0, 30)
+closeBtn.Position = UDim2.new(1, -35, 0, 5)
+closeBtn.BackgroundColor3 = Color3.fromRGB(200, 50, 50)
+closeBtn.Text = "X"
+closeBtn.TextColor3 = Color3.new(1,1,1)
+closeBtn.Font = Enum.Font.GothamBold
+closeBtn.Parent = frame
+Instance.new("UICorner").Parent = closeBtn
+
+local keyBox = Instance.new("TextBox")
+keyBox.Size = UDim2.new(0.8, 0, 0, 35)
+keyBox.Position = UDim2.new(0.1, 0, 0.25, 0)
+keyBox.BackgroundColor3 = Color3.fromRGB(40, 50, 65)
+keyBox.TextColor3 = Color3.new(1,1,1)
+keyBox.PlaceholderText = "Key"
+keyBox.Text = ""
+keyBox.Parent = frame
+
+local btn = Instance.new("TextButton")
+btn.Size = UDim2.new(0.8, 0, 0, 35)
+btn.Position = UDim2.new(0.1, 0, 0.45, 0)
+btn.BackgroundColor3 = Color3.fromRGB(40, 100, 180)
+btn.Text = "DESBLOQUEAR"
+btn.TextColor3 = Color3.new(1,1,1)
+btn.Parent = frame
+
+local toggle = Instance.new("TextButton")
+toggle.Size = UDim2.new(0.8, 0, 0, 35)
+toggle.Position = UDim2.new(0.1, 0, 0.45, 0)
+toggle.BackgroundColor3 = Color3.fromRGB(40, 50, 65)
+toggle.Text = "AUTO GK: OFF"
+toggle.Visible = false
+toggle.TextColor3 = Color3.new(1,1,1)
+toggle.Parent = frame
+
+local fixBtn = Instance.new("TextButton")
+fixBtn.Size = UDim2.new(0.8, 0, 0, 35)
+fixBtn.Position = UDim2.new(0.1, 0, 0.70, 0)
+fixBtn.BackgroundColor3 = Color3.fromRGB(40, 100, 180)
+fixBtn.Text = "FIJAR ARCO"
+fixBtn.Visible = false
+fixBtn.TextColor3 = Color3.new(1,1,1)
+fixBtn.Parent = frame
+
+statusLabel = Instance.new("TextLabel")
+statusLabel.Size = UDim2.new(1, 0, 0, 30)
+statusLabel.Position = UDim2.new(0, 0, 0.85, 0)
+statusLabel.BackgroundTransparency = 1
+statusLabel.Text = "Esperando Key..."
+statusLabel.TextColor3 = Color3.fromRGB(150, 255, 150)
+statusLabel.Parent = frame
+
+local showHint = Instance.new("TextLabel")
+showHint.Size = UDim2.new(0, 200, 0, 30)
+showHint.Position = UDim2.new(0, 10, 1, -40)
+showHint.BackgroundColor3 = Color3.fromRGB(20, 25, 35)
+showHint.BackgroundTransparency = 0.5
+showHint.Text = "Presiona [K] para abrir el menú"
+showHint.TextColor3 = Color3.fromRGB(255, 255, 255)
+showHint.Visible = false
+showHint.Parent = gui
+Instance.new("UICorner").Parent = showHint
+
+-- Arrastre
+local dragging, dragInput, dragStart, startPos
+frame.InputBegan:Connect(function(input)
+    if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+        dragging = true
+        dragStart = input.Position
+        startPos = frame.Position
+        input.Changed:Connect(function()
+            if input.UserInputState == Enum.UserInputState.End then dragging = false end
+        end)
+    end
+end)
+frame.InputChanged:Connect(function(input)
+    if input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch then
+        dragInput = input
+    end
+end)
+bind(UIS.InputChanged, function(input)
+    if input == dragInput and dragging then
+        local delta = input.Position - dragStart
+        frame.Position = UDim2.new(startPos.X.Scale, startPos.X.Offset + delta.X, startPos.Y.Scale, startPos.Y.Offset + delta.Y)
+    end
+end)
+
+local function hideGui()
+    gui.Enabled = false
+    local hintGui = Instance.new("ScreenGui")
+    hintGui.Name = "Misisipi_HintGui"
+    hintGui.ResetOnSpawn = false
+    hintGui.Parent = player:WaitForChild("PlayerGui")
+    local hintLabel = showHint:Clone()
+    hintLabel.Parent = hintGui
+    hintLabel.Visible = true
+    task.spawn(function()
+        while not gui.Enabled do task.wait(0.5) end
+        hintGui:Destroy()
+    end)
+end
+
+closeBtn.MouseButton1Click:Connect(hideGui)
+
+btn.MouseButton1Click:Connect(function()
+    if keyBox.Text:upper() == KEY then
+        unlocked = true
+        keyBox.Visible = false
+        btn.Visible = false
+        toggle.Visible = true
+        fixBtn.Visible = true
+        setStatus("Desbloqueado")
+    end
+end)
+
+toggle.MouseButton1Click:Connect(function()
+    active = not active
+    if active then
+        lockGoal()
+        toggle.Text = "AUTO GK: ON"
+        toggle.BackgroundColor3 = Color3.fromRGB(40, 150, 80)
+    else
+        cancelActions()
+        toggle.Text = "AUTO GK: OFF"
+        toggle.BackgroundColor3 = Color3.fromRGB(40, 50, 65)
+    end
+end)
+
+fixBtn.MouseButton1Click:Connect(lockGoal)
+player.CharacterAdded:Connect(function()
+    active = false
+    cancelActions()
+    toggle.Text = "AUTO GK: OFF"
+    toggle.BackgroundColor3 = Color3.fromRGB(40, 50, 65)
+end)
+
+-- ==========================================
+-- BUCLE PRINCIPAL OPTIMIZADO
+-- ==========================================
+bind(RunService.Heartbeat, function()
+    -- Limitar el Auto GK a ~20 FPS (0.05 segundos) para no saturar la RAM
+    local now = os.clock()
+    if now - lastGKUpdate >= 0.05 then
+        lastGKUpdate = now
+        if active then
+            local ok, err = pcall(updateGK)
+            if not ok then warn("[GK ERROR]", err) end
+        end
+    end
+end)
+
+bind(UIS.InputBegan, function(input, processed)
+    if input.KeyCode == Enum.KeyCode.K then
+        if not UIS:GetFocusedTextBox() then
+            gui.Enabled = not gui.Enabled
+        end
+    end
+end)
+
+-- LIMPIEZA FINAL
+env.HLHUB_GK_Cleanup = function()
+    active = false
+    cancelActions()
+    for _, c in ipairs(connections) do
+        if c.Connected then c:Disconnect() end
+    end
+    if gui and gui.Parent then gui:Destroy() end
+end
