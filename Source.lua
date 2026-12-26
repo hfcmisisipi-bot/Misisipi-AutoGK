@@ -1,4 +1,4 @@
--- Misisipi AutoGK v1.2-CURVAS (OPTIMIZADO - 0 LAG / MEMORY LEAK FIX)
+-- Misisipi AutoGK v1.3-REFLEJOS (anti amague palo arriba + reaccion rapida + curvas medias)
 -- Key: KEY-PREMUIN-MISIAUTOGK-SK8ZX
 -- Repo: https://github.com/hfcmisisipi-bot/misisipi-autogk
 -- Load: loadstring(game:HttpGet("https://raw.githubusercontent.com/hfcmisisipi-bot/misisipi-autogk/main/Source.lua"))()
@@ -21,25 +21,29 @@ end
 
 local CFG = {
     GoalHalfWidth = 25,
-    GoalHeight = 22,        -- Cubrir mas altura del arco (antes 20)
+    GoalHeight = 22,        -- Altura de seguimiento del arco
+    DiveMaxHeight = 19,     -- Anti amague: por encima de esto NO bucear (salvo picado claro)
     MaxDistance = 120,
-    Horizon = 2.0,          -- Reducido de 3.0 a 2.0 (menos cálculos)
-    Step = 1 / 30,          -- Reducido de 1/60 a 1/30 (simulación más ligera)
+    Horizon = 2.5,          -- Ampliado de 2.0: detectar vaselinas y tiros lejanos antes
+    Step = 1 / 30,
 
     LeadLow = 0.15,
     LeadHigh = 0.20,
     MinLead = 0.10,
-    MaxLead = 0.40,
+    MaxLead = 0.50,         -- Ampliado de 0.40: esquinas lejanas necesitan mas antelacion
 
     HighThreshold = 1.5,
     DiveCooldown = 0.15,
     SideToQPause = 0.025,
     FastSpeed = 45,
 
+    EmergencyTime = 0.50,   -- Curva activa + queda menos de esto: bucear YA
+
     -- Anti curvas cerradas (efecto Magnus)
-    CurveShiftThreshold = 3.0,  -- studs de cambio de prediccion entre frames = curva activa
+    CurveShiftThreshold = 2.0,  -- (antes 3.0) detecta tambien curvas medias
     CurveStableFrames = 2,      -- frames estables consecutivos para confiar en la prediccion
-    MagnusBoost = 1.25,         -- proyeccion de curva creciente (el Magnus se intensifica en vuelo)
+    MagnusBoost = 1.45,         -- (antes 1.25) proyecta mas fuerte la curva en la prediccion
+    HomeTolerance = 4,          -- studs del centro: si queda mas lejos, volver a la linea
 }
 
 local active = false
@@ -100,6 +104,18 @@ end
 local function stopTracking()
     if tracking and getHum() then getHum():Move(Vector3.zero, false) end
     tracking = false
+end
+
+-- Volver al centro de la linea de gol (evita quedarse regalado tras una estirada)
+local function homeReturn(hrp, hum)
+    if not goalPos or not goalRight then stopTracking(); return end
+    local err = (goalPos - hrp.Position):Dot(goalRight)
+    if math.abs(err) > CFG.HomeTolerance then
+        hum:Move(goalRight * (err > 0 and 1 or -1), false)
+        tracking = true
+    else
+        stopTracking()
+    end
 end
 
 local function cancelActions()
@@ -246,7 +262,7 @@ local function executeDive(hrp, hum, ball, target, now, isEmergency)
 
     local high = (target - hrp.Position).Y >= CFG.HighThreshold
     local bvel = ball.AssemblyLinearVelocity
-    local isFast = Vector3.new(bvel.X, 0, bvel.Z).Magnitude > CFG.FastSpeed
+    local isFast = Vector3.new(bvel.X, 0, vel.Z).Magnitude > CFG.FastSpeed
 
     setStatus(high and "Clavada Alta" or "Clavada Baja")
 
@@ -329,7 +345,7 @@ local function updateGK()
         lastPredictedX = nil
         stableFrames = 0
         curveUnstable = false
-        stopTracking()
+        homeReturn(hrp, hum)
         return
     end
 
@@ -337,16 +353,18 @@ local function updateGK()
     if #posHistory > 6 then table.remove(posHistory, 1) end
 
     local crossing, arrival = predictCrossing(ball)
-    if not crossing then stopTracking(); return end
+    if not crossing then homeReturn(hrp, hum); return end
 
     local goalX = (crossing - goalPos):Dot(goalRight)
     local goalY = crossing.Y - goalPos.Y
     if math.abs(goalX) > CFG.GoalHalfWidth or goalY > CFG.GoalHeight or goalY < -2 then
-        stopTracking(); return
+        homeReturn(hrp, hum)
+        return
     end
 
     local lateralError = (crossing - hrp.Position):Dot(goalRight)
     local high = (crossing.Y - hrp.Position.Y) >= CFG.HighThreshold
+    local vel = ball.AssemblyLinearVelocity
 
     -- ESTABILIDAD DE PREDICCION (anti curvas cerradas)
     -- Si el punto de cruce sigue moviendose entre frames, la curva Magnus esta
@@ -365,34 +383,11 @@ local function updateGK()
     end
     lastPredictedX = lateralNow
 
-    if curveUnstable then
-        local pingW = 0
-        pcall(function() pingW = player:GetNetworkPing() end)
-        local leadW = math.clamp((high and CFG.LeadHigh or CFG.LeadLow) + pingW, CFG.MinLead, CFG.MaxLead)
-        if arrival > leadW + 0.06 then
-            -- Sombras: moverse hacia el lado hacia donde la curva esta girando,
-            -- NO hacia el punto de cruce inicial (que sigue en movimiento)
-            local curveSide = curveAccel:Dot(goalRight)
-            local shade = 0
-            if curveSide > 6 then shade = 3 elseif curveSide < -6 then shade = -3 end
-            if math.abs(shade) > 0.5 then
-                hum:Move(goalRight * (shade > 0 and 1 or -1), false)
-                tracking = true
-            else
-                stopTracking()
-            end
-            return
-        end
-    end
-
-    local vel = ball.AssemblyLinearVelocity
-    local speed = Vector3.new(vel.X, 0, vel.Z).Magnitude
-    local distToGoal = (ball.Position - goalPos).Magnitude
-
-    -- Filtro anti-regate (no tirarse en medio campo)
-    -- Override: si la pelota ya viaja al arco con velocidad real, no bloquear
-    local toGoalSpeed = Vector3.new(vel.X, 0, vel.Z):Dot(goalFwd)
-    if distToGoal > 55 and speed < 45 and toGoalSpeed < 20 then
+    -- GUARDA ANTI AMAGUE (palo de arriba)
+    -- Tiros que pasan un poquito por encima del travesaño: NO bucear y no
+    -- quedar regalado. Solo seguir de pie bajo el punto de cruce por si pica.
+    -- Excepcion: pelota bajando fuerte (= picado que si entra bajo el palo).
+    if goalY > CFG.DiveMaxHeight and vel.Y > -10 then
         if math.abs(lateralError) > 0.5 then
             hum:Move(goalRight * (lateralError > 0 and 1 or -1), false)
             tracking = true
@@ -402,7 +397,49 @@ local function updateGK()
         return
     end
 
-    if arrival > 0.8 then
+    local emergency = false
+    if curveUnstable then
+        if arrival > CFG.EmergencyTime then
+            local pingW = 0
+            pcall(function() pingW = player:GetNetworkPing() end)
+            local leadW = math.clamp((high and CFG.LeadHigh or CFG.LeadLow) + pingW, CFG.MinLead, CFG.MaxLead)
+            if arrival > leadW + 0.06 then
+                -- Sombras: moverse hacia el lado hacia donde la curva esta girando,
+                -- NO hacia el punto de cruce inicial (que sigue en movimiento)
+                local curveSide = curveAccel:Dot(goalRight)
+                local shade = 0
+                if curveSide > 4 then shade = 4.5 elseif curveSide < -4 then shade = -4.5 end
+                if math.abs(shade) > 0.5 then
+                    hum:Move(goalRight * (shade > 0 and 1 or -1), false)
+                    tracking = true
+                else
+                    stopTracking()
+                end
+                return
+            end
+        end
+        -- Queda poco tiempo: bucear YA con la mejor prediccion disponible
+        -- (esperar mas garantiza comerse el tiro)
+        emergency = true
+    end
+
+    local speed = Vector3.new(vel.X, 0, vel.Z).Magnitude
+    local distToGoal = (ball.Position - goalPos).Magnitude
+
+    -- Filtro anti-regate (no tirarse en medio campo)
+    -- Override: si la pelota ya viaja al arco con velocidad real, no bloquear
+    local toGoalSpeed = Vector3.new(vel.X, 0, vel.Z):Dot(goalFwd)
+    if distToGoal > 55 and speed < 45 and toGoalSpeed < 20 and not emergency then
+        if math.abs(lateralError) > 0.5 then
+            hum:Move(goalRight * (lateralError > 0 and 1 or -1), false)
+            tracking = true
+        else
+            stopTracking()
+        end
+        return
+    end
+
+    if arrival > 0.8 and not emergency then
         if math.abs(lateralError) > 0.5 then
             hum:Move(goalRight * (lateralError > 0 and 1 or -1), false)
             tracking = true
@@ -417,10 +454,12 @@ local function updateGK()
 
     local baseLead = high and CFG.LeadHigh or CFG.LeadLow
     if speed > 70 then baseLead = baseLead + 0.05 end
+    -- Esquinas lejanas: empezar la estirada antes para llegar al balon
+    if lateralError > 10 or lateralError < -10 then baseLead = baseLead + 0.08 end
 
     local lead = math.clamp(baseLead + ping, CFG.MinLead, CFG.MaxLead)
 
-    if arrival > lead then
+    if arrival > lead and not emergency then
         if math.abs(lateralError) > 0.5 then
             hum:Move(goalRight * (lateralError > 0 and 1 or -1), false)
             tracking = true
@@ -433,7 +472,7 @@ local function updateGK()
     stopTracking()
     if now - lastDive < CFG.DiveCooldown then return end
 
-    executeDive(hrp, hum, ball, crossing, now, arrival < 0.15)
+    executeDive(hrp, hum, ball, crossing, now, arrival < 0.15 or emergency)
 end
 
 -- ==========================================
@@ -456,7 +495,7 @@ local title = Instance.new("TextLabel")
 title.Size = UDim2.new(1, -40, 0, 40)
 title.Position = UDim2.new(0, 10, 0, 0)
 title.BackgroundTransparency = 1
-title.Text = "Misisipi AutoGK v1.2-CURVAS"
+title.Text = "Misisipi AutoGK v1.3-REFLEJOS"
 title.TextColor3 = Color3.fromRGB(100, 200, 255)
 title.Font = Enum.Font.GothamBold
 title.TextSize = 18
@@ -604,9 +643,9 @@ end)
 -- BUCLE PRINCIPAL OPTIMIZADO
 -- ==========================================
 bind(RunService.Heartbeat, function()
-    -- Limitar el Auto GK a ~20 FPS (0.05 segundos) para no saturar la RAM
+    -- ~25 FPS de reaccion (0.04s): mas rapido sin saturar la RAM
     local now = os.clock()
-    if now - lastGKUpdate >= 0.05 then
+    if now - lastGKUpdate >= 0.04 then
         lastGKUpdate = now
         if active then
             local ok, err = pcall(updateGK)
