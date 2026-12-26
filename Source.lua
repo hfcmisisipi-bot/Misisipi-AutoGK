@@ -1,4 +1,7 @@
-
+-- Misisipi AutoGK v1.2-CURVAS (OPTIMIZADO - 0 LAG / MEMORY LEAK FIX)
+-- Key: KEY-PREMUIN-MISIAUTOGK-SK8ZX
+-- Repo: https://github.com/hfcmisisipi-bot/misisipi-autogk
+-- Load: loadstring(game:HttpGet("https://raw.githubusercontent.com/hfcmisisipi-bot/misisipi-autogk/main/Source.lua"))()
 
 local Players = game:GetService("Players")
 local RunService = game:GetService("RunService")
@@ -18,7 +21,7 @@ end
 
 local CFG = {
     GoalHalfWidth = 25,
-    GoalHeight = 20,
+    GoalHeight = 22,        -- Cubrir mas altura del arco (antes 20)
     MaxDistance = 120,
     Horizon = 2.0,          -- Reducido de 3.0 a 2.0 (menos cálculos)
     Step = 1 / 30,          -- Reducido de 1/60 a 1/30 (simulación más ligera)
@@ -32,6 +35,11 @@ local CFG = {
     DiveCooldown = 0.15,
     SideToQPause = 0.025,
     FastSpeed = 45,
+
+    -- Anti curvas cerradas (efecto Magnus)
+    CurveShiftThreshold = 3.0,  -- studs de cambio de prediccion entre frames = curva activa
+    CurveStableFrames = 2,      -- frames estables consecutivos para confiar en la prediccion
+    MagnusBoost = 1.25,         -- proyeccion de curva creciente (el Magnus se intensifica en vuelo)
 }
 
 local active = false
@@ -46,6 +54,12 @@ local posHistory = {}
 local lastDive = -math.huge
 local actionToken, heldKeys = 0, {}
 local connections, statusLabel = {}, nil
+
+-- Estado de curva (anti curvas cerradas)
+local curveAccel = Vector3.zero
+local lastPredictedX = nil
+local stableFrames = 0
+local curveUnstable = false
 
 -- RAYCAST OPTIMIZADO (Se crea una sola vez en memoria)
 local rayParams = RaycastParams.new()
@@ -105,6 +119,10 @@ local function lockGoal()
     if flat.Magnitude < 0.001 then flat = Vector3.new(0, 0, -1) end
     goalFwd = flat.Unit
     goalRight = Vector3.new(-goalFwd.Z, 0, goalFwd.X)
+    curveAccel = Vector3.zero
+    lastPredictedX = nil
+    stableFrames = 0
+    curveUnstable = false
     setStatus("Linea de gol fijada")
     return true
 end
@@ -167,7 +185,10 @@ local function predictCrossing(ball, overrideAhead)
             local aLat = (v2 - v1) / dt2
             local aLatFlat = Vector3.new(aLat.X, 0, aLat.Z)
             if aLatFlat.Magnitude > 150 then aLatFlat = aLatFlat.Unit * 150 end
-            accel = accel + aLatFlat
+            -- EMA con peso hacia lo mas reciente: en curvas cerradas el Magnus
+            -- crece durante el vuelo, el ultimo tramo medido es el mas representativo
+            curveAccel = curveAccel * 0.4 + aLatFlat * 0.6
+            accel = accel + curveAccel * CFG.MagnusBoost
         end
     end
 
@@ -304,6 +325,10 @@ local function updateGK()
     local ball = findBall()
     if not ball or ballHeld(ball) then
         posHistory = {}
+        curveAccel = Vector3.zero
+        lastPredictedX = nil
+        stableFrames = 0
+        curveUnstable = false
         stopTracking()
         return
     end
@@ -316,19 +341,58 @@ local function updateGK()
 
     local goalX = (crossing - goalPos):Dot(goalRight)
     local goalY = crossing.Y - goalPos.Y
-    if math.abs(goalX) > CFG.GoalHalfWidth or goalY > CFG.GoalHeight or goalY < -5 then
+    if math.abs(goalX) > CFG.GoalHalfWidth or goalY > CFG.GoalHeight or goalY < -2 then
         stopTracking(); return
     end
 
     local lateralError = (crossing - hrp.Position):Dot(goalRight)
     local high = (crossing.Y - hrp.Position.Y) >= CFG.HighThreshold
 
+    -- ESTABILIDAD DE PREDICCION (anti curvas cerradas)
+    -- Si el punto de cruce sigue moviendose entre frames, la curva Magnus esta
+    -- activa: no comprometerse todavia, sombrear hacia el lado del giro.
+    local lateralNow = (crossing - goalPos):Dot(goalRight)
+    if lastPredictedX then
+        if math.abs(lateralNow - lastPredictedX) > CFG.CurveShiftThreshold then
+            curveUnstable = true
+            stableFrames = 0
+        else
+            stableFrames = stableFrames + 1
+            if stableFrames >= CFG.CurveStableFrames then
+                curveUnstable = false
+            end
+        end
+    end
+    lastPredictedX = lateralNow
+
+    if curveUnstable then
+        local pingW = 0
+        pcall(function() pingW = player:GetNetworkPing() end)
+        local leadW = math.clamp((high and CFG.LeadHigh or CFG.LeadLow) + pingW, CFG.MinLead, CFG.MaxLead)
+        if arrival > leadW + 0.06 then
+            -- Sombras: moverse hacia el lado hacia donde la curva esta girando,
+            -- NO hacia el punto de cruce inicial (que sigue en movimiento)
+            local curveSide = curveAccel:Dot(goalRight)
+            local shade = 0
+            if curveSide > 6 then shade = 3 elseif curveSide < -6 then shade = -3 end
+            if math.abs(shade) > 0.5 then
+                hum:Move(goalRight * (shade > 0 and 1 or -1), false)
+                tracking = true
+            else
+                stopTracking()
+            end
+            return
+        end
+    end
+
     local vel = ball.AssemblyLinearVelocity
     local speed = Vector3.new(vel.X, 0, vel.Z).Magnitude
     local distToGoal = (ball.Position - goalPos).Magnitude
 
     -- Filtro anti-regate (no tirarse en medio campo)
-    if distToGoal > 55 and speed < 45 then
+    -- Override: si la pelota ya viaja al arco con velocidad real, no bloquear
+    local toGoalSpeed = Vector3.new(vel.X, 0, vel.Z):Dot(goalFwd)
+    if distToGoal > 55 and speed < 45 and toGoalSpeed < 20 then
         if math.abs(lateralError) > 0.5 then
             hum:Move(goalRight * (lateralError > 0 and 1 or -1), false)
             tracking = true
@@ -392,7 +456,7 @@ local title = Instance.new("TextLabel")
 title.Size = UDim2.new(1, -40, 0, 40)
 title.Position = UDim2.new(0, 10, 0, 0)
 title.BackgroundTransparency = 1
-title.Text = "Misisipi AutoGK ULTRA"
+title.Text = "Misisipi AutoGK v1.2-CURVAS"
 title.TextColor3 = Color3.fromRGB(100, 200, 255)
 title.Font = Enum.Font.GothamBold
 title.TextSize = 18
