@@ -1,4 +1,4 @@
--- Misisipi AutoGK v1.6-COBRA (roturas bruscas de curva + anti amague + UI animada)
+-- Misisipi AutoGK v1.7-RAYO (reaccion instantanea a habilidades + roturas bruscas + UI animada)
 -- Key: KEY-PREMUIN-MISIAUTOGK-SK8ZX
 -- Repo: https://github.com/hfcmisisipi-bot/misisipi-autogk
 -- Load: loadstring(game:HttpGet("https://raw.githubusercontent.com/hfcmisisipi-bot/misisipi-autogk/main/Source.lua"))()
@@ -30,7 +30,7 @@ local CFG = {
     LeadLow = 0.15,
     LeadHigh = 0.20,
     MinLead = 0.10,
-    MaxLead = 0.50,         -- Ampliado de 0.40: esquinas lejanas necesitan mas antelacion
+    MaxLead = 0.70,         -- (antes 0.50) tiros rapidos necesitan ventana de estirada mas amplia
 
     HighThreshold = 1.5,
     DiveCooldown = 0.15,
@@ -38,6 +38,11 @@ local CFG = {
     FastSpeed = 45,
 
     EmergencyTime = 0.55,   -- Curva activa + queda menos de esto: bucear YA
+
+    -- Reaccion instantanea a habilidades (v1.7 RAYO)
+    RapidShot = 65,         -- velocidad a partir de la cual el tiro es de habilidad
+    RapidGoalbound = 35,    -- y yendo DE VERDAD al arco: salta la guarda de posesion
+    EmergencyRapid = 0.70,  -- tiro rapido con curva: comprometerse YA, no esperar sombra
 
     -- Anti curvas cerradas + roturas bruscas (v1.6 COBRA)
     CurveShiftThreshold = 1.6,  -- (antes 2.0) el cruce se mueve menos y ya cuenta como curva
@@ -361,7 +366,7 @@ local function executeDive(hrp, hum, ball, target, now, isEmergency)
                 pushed = true
             end
 
-            if not isEmergency and math.abs(lateralWorld) >= 1.0 then
+            if not isEmergency and not isFast and math.abs(lateralWorld) >= 1.0 then
                 task.wait(CFG.SideToQPause)
             end
             if token ~= actionToken or not active then return end
@@ -456,13 +461,19 @@ local function updateGK()
     local high = (crossing.Y - hrp.Position.Y) >= CFG.HighThreshold
     local vel = ball.AssemblyLinearVelocity
     local speed = Vector3.new(vel.X, 0, vel.Z).Magnitude
+    local toGoalSpeed = Vector3.new(vel.X, 0, vel.Z):Dot(goalFwd)
+
+    -- TIRO RAPIDO DE HABILIDAD (v1.7): bola volando de verdad hacia el arco.
+    -- Antes la guarda de posesion bloqueaba el buceo 1-2 frames (o del todo en
+    -- tiros a quemarropa) porque el tirador seguia pegado al balon al disparar.
+    local rapidShot = speed >= CFG.RapidShot and toGoalSpeed >= CFG.RapidGoalbound
 
     -- GUARDA ANTI AMAGUE AEREO (posesion rival)
     -- El rival lleva la bola o se la esta jugando en el aire: la trayectoria
     -- apunta al arco un instante pero el rival sigue tocandola. Si nos tiramos
     -- ahi, el arco queda abierto y la meten facil. Solo seguir de costado.
     local rivalDist = nearestRivalDist(ball)
-    if rivalDist <= CFG.PossessionRadius and (speed < CFG.PossessionSpeedMax or rivalDist <= CFG.PossessionTight) then
+    if not rapidShot and rivalDist <= CFG.PossessionRadius and (speed < CFG.PossessionSpeedMax or rivalDist <= CFG.PossessionTight) then
         if math.abs(lateralError) > 0.5 then
             hum:Move(goalRight * (lateralError > 0 and 1 or -1), false)
             tracking = true
@@ -493,7 +504,8 @@ local function updateGK()
     -- Tiros que pasan un poquito por encima del travesaño: NO bucear y no
     -- quedar regalado. Solo seguir de pie bajo el punto de cruce por si pica.
     -- Excepcion: pelota bajando fuerte (= picado que si entra bajo el palo).
-    if goalY > CFG.DiveMaxHeight and vel.Y > -10 then
+    -- Excepcion v1.7: tiro rapido de habilidad DENTRO del marco = estirada igual.
+    if goalY > CFG.DiveMaxHeight and vel.Y > -10 and not rapidShot then
         if math.abs(lateralError) > 0.5 then
             hum:Move(goalRight * (lateralError > 0 and 1 or -1), false)
             tracking = true
@@ -505,7 +517,10 @@ local function updateGK()
 
     local emergency = false
     if curveUnstable then
-        if arrival > CFG.EmergencyTime then
+        -- Tiro rapido: no hay tiempo de sombrear y reintentar; se compromete YA
+        -- con la mejor prediccion COBRA disponible (spike-snap sigue activo)
+        local emergT = rapidShot and CFG.EmergencyRapid or CFG.EmergencyTime
+        if arrival > emergT then
             local pingW = 0
             pcall(function() pingW = player:GetNetworkPing() end)
             local leadW = math.clamp((high and CFG.LeadHigh or CFG.LeadLow) + pingW, CFG.MinLead, CFG.MaxLead)
@@ -534,7 +549,7 @@ local function updateGK()
 
     -- Filtro anti-regate (no tirarse en medio campo)
     -- Override: si la pelota ya viaja al arco con velocidad real, no bloquear
-    local toGoalSpeed = Vector3.new(vel.X, 0, vel.Z):Dot(goalFwd)
+    -- (toGoalSpeed se calcula arriba junto a rapidShot)
     if distToGoal > 55 and speed < 45 and toGoalSpeed < 20 and not emergency then
         if math.abs(lateralError) > 0.5 then
             hum:Move(goalRight * (lateralError > 0 and 1 or -1), false)
@@ -572,6 +587,7 @@ local function updateGK()
 
     local baseLead = high and CFG.LeadHigh or CFG.LeadLow
     if speed > 70 then baseLead = baseLead + 0.05 end
+    if rapidShot then baseLead = baseLead + 0.10 end  -- habilidad: estirada con mas antelacion
     -- Esquinas lejanas: empezar la estirada antes para llegar al balon
     if lateralError > 10 or lateralError < -10 then baseLead = baseLead + 0.08 end
 
@@ -660,7 +676,7 @@ local verTag = Instance.new("TextLabel")
 verTag.Size = UDim2.new(0, 110, 0, 18)
 verTag.Position = UDim2.new(1, -146, 0, 13)
 verTag.BackgroundTransparency = 1
-verTag.Text = "v1.6-COBRA"
+verTag.Text = "v1.7-RAYO"
 verTag.TextColor3 = Color3.fromRGB(130, 190, 255)
 verTag.Font = Enum.Font.GothamBold
 verTag.TextSize = 12
@@ -1027,9 +1043,9 @@ end)
 -- BUCLE PRINCIPAL OPTIMIZADO
 -- ==========================================
 bind(RunService.Heartbeat, function()
-    -- ~25 FPS de reaccion (0.04s): mas rapido sin saturar la RAM
+    -- ~33 FPS de reaccion (0.03s): detecta el golpe y bucea antes (v1.7)
     local now = os.clock()
-    if now - lastGKUpdate >= 0.04 then
+    if now - lastGKUpdate >= 0.03 then
         lastGKUpdate = now
         if active then
             local ok, err = pcall(updateGK)
