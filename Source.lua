@@ -1,4 +1,4 @@
--- Misisipi AutoGK v1.5-CLUTCH (anti amague aereo + reset por golpe + curvas + UI animada)
+-- Misisipi AutoGK v1.6-COBRA (roturas bruscas de curva + anti amague + UI animada)
 -- Key: KEY-PREMUIN-MISIAUTOGK-SK8ZX
 -- Repo: https://github.com/hfcmisisipi-bot/misisipi-autogk
 -- Load: loadstring(game:HttpGet("https://raw.githubusercontent.com/hfcmisisipi-bot/misisipi-autogk/main/Source.lua"))()
@@ -37,12 +37,16 @@ local CFG = {
     SideToQPause = 0.025,
     FastSpeed = 45,
 
-    EmergencyTime = 0.50,   -- Curva activa + queda menos de esto: bucear YA
+    EmergencyTime = 0.55,   -- Curva activa + queda menos de esto: bucear YA
 
-    -- Anti curvas cerradas (efecto Magnus)
-    CurveShiftThreshold = 2.0,  -- (antes 3.0) detecta tambien curvas medias
+    -- Anti curvas cerradas + roturas bruscas (v1.6 COBRA)
+    CurveShiftThreshold = 1.6,  -- (antes 2.0) el cruce se mueve menos y ya cuenta como curva
     CurveStableFrames = 2,      -- frames estables consecutivos para confiar en la prediccion
-    MagnusBoost = 1.55,        -- (antes 1.45) proyecta mas fuerte la curva en la prediccion
+    MagnusBoost = 1.6,          -- proyeccion de la curva medida sobre la trayectoria futura
+    CurveEMA = 0.8,             -- peso de la muestra nueva: reaccion en 1-2 frames (antes 0.6)
+    CurveSpike = 40,            -- salto brusco de aceleracion lateral = la curva acabo de romper
+    CurveAccelCap = 260,        -- techo de aceleracion lateral (antes 150, se comia trivelas)
+    JerkHorizon = 0.45,         -- extrapolacion del CRECIMIENTO de la curva (banana kicks)
     HomeTolerance = 4,         -- studs del centro: si queda mas lejos, volver a la linea
 
     -- Anti amague con control aereo (v1.5)
@@ -68,8 +72,11 @@ local connections, statusLabel = {}, nil
 
 local lastBallVel = Vector3.zero
 
--- Estado de curva (anti curvas cerradas)
-local curveAccel = Vector3.zero
+-- Estado de curva (anti curvas cerradas + roturas bruscas)
+local curveAccel = Vector3.zero   -- EMA de la aceleracion lateral medida
+local curveJerk = Vector3.zero    -- cuanto esta CRECIENDO la curva (cambio de aceleracion)
+local lastALat = Vector3.zero     -- ultima aceleracion lateral medida cruda
+local lastSpikeT = 0              -- anti rebote: no permitir dos roturas seguidas muy juntas
 local lastPredictedX = nil
 local stableFrames = 0
 local curveUnstable = false
@@ -145,6 +152,9 @@ local function lockGoal()
     goalFwd = flat.Unit
     goalRight = Vector3.new(-goalFwd.Z, 0, goalFwd.X)
     curveAccel = Vector3.zero
+    curveJerk = Vector3.zero
+    lastALat = Vector3.zero
+    lastSpikeT = 0
     lastPredictedX = nil
     stableFrames = 0
     curveUnstable = false
@@ -212,7 +222,8 @@ local function predictCrossing(ball, overrideAhead)
         if prevDist <= 0 then return pos + vel * 0.05, 0.05 end
     end
 
-    local accel = Vector3.new(0, -workspace.Gravity, 0)
+    local gravity = Vector3.new(0, -workspace.Gravity, 0)
+    local useCurve = false
     if #posHistory >= 3 then
         local p0 = posHistory[#posHistory-2]
         local p1 = posHistory[#posHistory-1]
@@ -226,11 +237,30 @@ local function predictCrossing(ball, overrideAhead)
             local v2 = (p2.pos - p1.pos) / dt2
             local aLat = (v2 - v1) / dt2
             local aLatFlat = Vector3.new(aLat.X, 0, aLat.Z)
-            if aLatFlat.Magnitude > 150 then aLatFlat = aLatFlat.Unit * 150 end
-            -- EMA con peso hacia lo mas reciente: en curvas cerradas el Magnus
-            -- crece durante el vuelo, el ultimo tramo medido es el mas representativo
-            curveAccel = curveAccel * 0.4 + aLatFlat * 0.6
-            accel = accel + curveAccel * CFG.MagnusBoost
+            if aLatFlat.Magnitude > CFG.CurveAccelCap then
+                aLatFlat = aLatFlat.Unit * CFG.CurveAccelCap
+            end
+            useCurve = true
+
+            local jump = (aLatFlat - curveAccel).Magnitude
+            if dt2 > 0.12 then
+                -- Hueco de muestras (p.ej. justo tras una estirada): medir limpio
+                -- sin mezclar basura vieja en el EMA
+                curveAccel = aLatFlat
+                curveJerk = Vector3.zero
+            elseif jump > CFG.CurveSpike and aLatFlat.Magnitude > 12 and os.clock() - lastSpikeT > 0.08 then
+                -- ROTURA BRUSCA: la curva acaba de romper de golpe. Confiamos casi
+                -- al 100% en la aceleracion nueva YA; esperar al EMA llegaba tarde
+                curveAccel = curveAccel * 0.1 + aLatFlat * 0.9
+                curveJerk = curveJerk * 0.2 + (aLatFlat - lastALat) * 0.8
+                lastSpikeT = os.clock()
+            else
+                -- EMA agresivo hacia la muestra nueva: la curva Magnus crece durante
+                -- el vuelo, el ultimo tramo medido es el mas representativo
+                curveAccel = curveAccel * (1 - CFG.CurveEMA) + aLatFlat * CFG.CurveEMA
+                curveJerk = curveJerk * 0.6 + (aLatFlat - lastALat) * 0.4
+            end
+            lastALat = aLatFlat
         end
     end
 
@@ -244,6 +274,16 @@ local function predictCrossing(ball, overrideAhead)
 
     for i = 1, steps do
         local oldPos = pos
+        local accel = gravity
+        if useCurve then
+            -- Proyeccion con crecimiento de curva: si la aceleracion lateral sigue
+            -- subiendo (banana kick), extrapolamos ese crecimiento hacia adelante
+            local magnus = curveAccel + curveJerk * math.min(i * dt, CFG.JerkHorizon)
+            if magnus.Magnitude > CFG.CurveAccelCap then
+                magnus = magnus.Unit * CFG.CurveAccelCap
+            end
+            accel = accel + magnus * CFG.MagnusBoost
+        end
         vel = vel + accel * dt
         pos = pos + vel * dt
 
@@ -373,6 +413,9 @@ local function updateGK()
     if not ball or ballHeld(ball) then
         posHistory = {}
         curveAccel = Vector3.zero
+        curveJerk = Vector3.zero
+        lastALat = Vector3.zero
+        lastSpikeT = 0
         lastPredictedX = nil
         stableFrames = 0
         curveUnstable = false
@@ -387,6 +430,9 @@ local function updateGK()
     if (velNow - lastBallVel).Magnitude > CFG.KickResetSpeed then
         posHistory = { { pos = ball.Position, time = now } }
         curveAccel = Vector3.zero
+        curveJerk = Vector3.zero
+        lastALat = Vector3.zero
+        lastSpikeT = 0
         lastPredictedX = nil
         stableFrames = 0
         curveUnstable = false
@@ -401,7 +447,7 @@ local function updateGK()
 
     local goalX = (crossing - goalPos):Dot(goalRight)
     local goalY = crossing.Y - goalPos.Y
-    if math.abs(goalX) > CFG.GoalHalfWidth or goalY > CFG.GoalHeight or goalY < -2 then
+    if math.abs(goalX) > CFG.GoalHalfWidth + 6 or goalY > CFG.GoalHeight or goalY < -2 then
         homeReturn(hrp, hum)
         return
     end
@@ -465,10 +511,11 @@ local function updateGK()
             local leadW = math.clamp((high and CFG.LeadHigh or CFG.LeadLow) + pingW, CFG.MinLead, CFG.MaxLead)
             if arrival > leadW + 0.06 then
                 -- Sombras: moverse hacia el lado hacia donde la curva esta girando,
-                -- NO hacia el punto de cruce inicial (que sigue en movimiento)
+                -- NO hacia el punto de cruce inicial (que sigue en movimiento).
+                -- v1.6: sombra PROPORCIONAL a la fuerza de la rotura; si la curva
+                -- rompe al lado contrario, la sombra se invierte al instante.
                 local curveSide = curveAccel:Dot(goalRight)
-                local shade = 0
-                if curveSide > 4 then shade = 4.5 elseif curveSide < -4 then shade = -4.5 end
+                local shade = math.clamp(curveSide * 0.4, -8, 8)
                 if math.abs(shade) > 0.5 then
                     hum:Move(goalRight * (shade > 0 and 1 or -1), false)
                     tracking = true
@@ -547,7 +594,7 @@ local function updateGK()
 end
 
 -- ==========================================
--- UI ELITE v1.5 (moderna, elegante, animada)
+-- UI ELITE v1.6 (moderna, elegante, animada)
 -- ==========================================
 local TweenService = game:GetService("TweenService")
 
@@ -613,7 +660,7 @@ local verTag = Instance.new("TextLabel")
 verTag.Size = UDim2.new(0, 110, 0, 18)
 verTag.Position = UDim2.new(1, -146, 0, 13)
 verTag.BackgroundTransparency = 1
-verTag.Text = "v1.5-CLUTCH"
+verTag.Text = "v1.6-COBRA"
 verTag.TextColor3 = Color3.fromRGB(130, 190, 255)
 verTag.Font = Enum.Font.GothamBold
 verTag.TextSize = 12
