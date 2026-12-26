@@ -1,4 +1,4 @@
--- Misisipi AutoGK v1.7-RAYO (reaccion instantanea a habilidades + roturas bruscas + UI animada)
+-- Misisipi AutoGK v1.8-TRIVELA (curvas fuertes y prominentes al 100% + reaccion instantanea v1.7)
 -- Key: KEY-PREMUIN-MISIAUTOGK-SK8ZX
 -- Repo: https://github.com/hfcmisisipi-bot/misisipi-autogk
 -- Load: loadstring(game:HttpGet("https://raw.githubusercontent.com/hfcmisisipi-bot/misisipi-autogk/main/Source.lua"))()
@@ -44,13 +44,21 @@ local CFG = {
     RapidGoalbound = 35,    -- y yendo DE VERDAD al arco: salta la guarda de posesion
     EmergencyRapid = 0.70,  -- tiro rapido con curva: comprometerse YA, no esperar sombra
 
+    -- Curvas fuertes al 100% (v1.8 TRIVELA)
+    CurveStrongAccel = 115,  -- aceleracion lateral medida a partir de la cual la curva es FUERTE
+    CurveStrongSpeed = 38,   -- y la bola ya volando (no un regate pegado)
+    EmergencyCurve = 0.68,   -- curva fuerte: comprometerse casi tan pronto como un tiro rapido
+    CurveLeadBonus = 0.10,   -- estirada con mas antelacion cuando la curva es fuerte
+    ShadowStrong = 14,       -- sombra mas amplia en curvas fuertes (el clamp 8 se quedaba corto)
+    FrameMarginCurve = 12,   -- aceptar cruces pronosticados mas afuera: la curva los esta trayendo de vuelta
+
     -- Anti curvas cerradas + roturas bruscas (v1.6 COBRA)
     CurveShiftThreshold = 1.6,  -- (antes 2.0) el cruce se mueve menos y ya cuenta como curva
     CurveStableFrames = 2,      -- frames estables consecutivos para confiar en la prediccion
     MagnusBoost = 1.6,          -- proyeccion de la curva medida sobre la trayectoria futura
     CurveEMA = 0.8,             -- peso de la muestra nueva: reaccion en 1-2 frames (antes 0.6)
     CurveSpike = 40,            -- salto brusco de aceleracion lateral = la curva acabo de romper
-    CurveAccelCap = 260,        -- techo de aceleracion lateral (antes 150, se comia trivelas)
+    CurveAccelCap = 360,        -- techo de aceleracion lateral (v1.8: 260 recortaba las curvas mas fuertes)
     JerkHorizon = 0.45,         -- extrapolacion del CRECIMIENTO de la curva (banana kicks)
     HomeTolerance = 4,         -- studs del centro: si queda mas lejos, volver a la linea
 
@@ -452,11 +460,6 @@ local function updateGK()
 
     local goalX = (crossing - goalPos):Dot(goalRight)
     local goalY = crossing.Y - goalPos.Y
-    if math.abs(goalX) > CFG.GoalHalfWidth + 6 or goalY > CFG.GoalHeight or goalY < -2 then
-        homeReturn(hrp, hum)
-        return
-    end
-
     local lateralError = (crossing - hrp.Position):Dot(goalRight)
     local high = (crossing.Y - hrp.Position.Y) >= CFG.HighThreshold
     local vel = ball.AssemblyLinearVelocity
@@ -468,12 +471,27 @@ local function updateGK()
     -- tiros a quemarropa) porque el tirador seguia pegado al balon al disparar.
     local rapidShot = speed >= CFG.RapidShot and toGoalSpeed >= CFG.RapidGoalbound
 
+    -- CURVA FUERTE (v1.8 TRIVELA): la curva medida es de las que rompen de verdad.
+    -- Estas curvas se comian porque la guarda de posesion, el filtro de altura o
+    -- la espera de sombra llegaban tarde: se tratan casi como un tiro rapido.
+    local curveStrong = curveAccel.Magnitude >= CFG.CurveStrongAccel and speed >= CFG.CurveStrongSpeed
+
+    -- Filtro de marco: con curva fuerte se acepta un cruce pronosticado mas afuera
+    -- (el efecto lo esta trayendo de vuelta al arco; cortar el seguimiento ahi
+    -- era comerse las trivelas que entran por la esquina)
+    local frameMargin = curveStrong and CFG.FrameMarginCurve or 6
+    if math.abs(goalX) > CFG.GoalHalfWidth + frameMargin or goalY > CFG.GoalHeight or goalY < -2 then
+        homeReturn(hrp, hum)
+        return
+    end
+
     -- GUARDA ANTI AMAGUE AEREO (posesion rival)
     -- El rival lleva la bola o se la esta jugando en el aire: la trayectoria
     -- apunta al arco un instante pero el rival sigue tocandola. Si nos tiramos
     -- ahi, el arco queda abierto y la meten facil. Solo seguir de costado.
+    -- Excepcion v1.8: curva fuerte = tiro ya liberado con efecto; no es un regate
     local rivalDist = nearestRivalDist(ball)
-    if not rapidShot and rivalDist <= CFG.PossessionRadius and (speed < CFG.PossessionSpeedMax or rivalDist <= CFG.PossessionTight) then
+    if not rapidShot and not curveStrong and rivalDist <= CFG.PossessionRadius and (speed < CFG.PossessionSpeedMax or rivalDist <= CFG.PossessionTight) then
         if math.abs(lateralError) > 0.5 then
             hum:Move(goalRight * (lateralError > 0 and 1 or -1), false)
             tracking = true
@@ -505,7 +523,9 @@ local function updateGK()
     -- quedar regalado. Solo seguir de pie bajo el punto de cruce por si pica.
     -- Excepcion: pelota bajando fuerte (= picado que si entra bajo el palo).
     -- Excepcion v1.7: tiro rapido de habilidad DENTRO del marco = estirada igual.
-    if goalY > CFG.DiveMaxHeight and vel.Y > -10 and not rapidShot then
+    -- Excepcion v1.8: curva fuerte pronosticada DENTRO del marco = estirada igual
+    -- (las curvas al angulo suben antes de bajar; esperar a que caigan era tarde)
+    if goalY > CFG.DiveMaxHeight and vel.Y > -10 and not rapidShot and not (curveStrong and goalY <= CFG.GoalHeight - 0.5) then
         if math.abs(lateralError) > 0.5 then
             hum:Move(goalRight * (lateralError > 0 and 1 or -1), false)
             tracking = true
@@ -519,7 +539,10 @@ local function updateGK()
     if curveUnstable then
         -- Tiro rapido: no hay tiempo de sombrear y reintentar; se compromete YA
         -- con la mejor prediccion COBRA disponible (spike-snap sigue activo)
-        local emergT = rapidShot and CFG.EmergencyRapid or CFG.EmergencyTime
+        -- v1.8: curva fuerte casi igual de urgente que un tiro rapido
+        local emergT = CFG.EmergencyTime
+        if curveStrong then emergT = CFG.EmergencyCurve end
+        if rapidShot then emergT = CFG.EmergencyRapid end
         if arrival > emergT then
             local pingW = 0
             pcall(function() pingW = player:GetNetworkPing() end)
@@ -529,8 +552,10 @@ local function updateGK()
                 -- NO hacia el punto de cruce inicial (que sigue en movimiento).
                 -- v1.6: sombra PROPORCIONAL a la fuerza de la rotura; si la curva
                 -- rompe al lado contrario, la sombra se invierte al instante.
+                -- v1.8: en curvas fuertes la sombra se amplifica (el clamp 8 se quedaba corto)
                 local curveSide = curveAccel:Dot(goalRight)
-                local shade = math.clamp(curveSide * 0.4, -8, 8)
+                local shadeCap = curveStrong and CFG.ShadowStrong or 8
+                local shade = math.clamp(curveSide * (curveStrong and 0.5 or 0.4), -shadeCap, shadeCap)
                 if math.abs(shade) > 0.5 then
                     hum:Move(goalRight * (shade > 0 and 1 or -1), false)
                     tracking = true
@@ -549,8 +574,8 @@ local function updateGK()
 
     -- Filtro anti-regate (no tirarse en medio campo)
     -- Override: si la pelota ya viaja al arco con velocidad real, no bloquear
-    -- (toGoalSpeed se calcula arriba junto a rapidShot)
-    if distToGoal > 55 and speed < 45 and toGoalSpeed < 20 and not emergency then
+    -- (toGoalSpeed junto a rapidShot; v1.8: tampoco bloquear con curva fuerte)
+    if distToGoal > 55 and speed < 45 and toGoalSpeed < 20 and not emergency and not curveStrong then
         if math.abs(lateralError) > 0.5 then
             hum:Move(goalRight * (lateralError > 0 and 1 or -1), false)
             tracking = true
@@ -582,12 +607,25 @@ local function updateGK()
         return
     end
 
+    -- v1.8: curva fuerte cuyo cruce sigue pronosticado fuera del marco
+    -- acompanar de pie; tirarse ahi regalaba el arco (salvo emergencia)
+    if curveStrong and math.abs(goalX) > CFG.GoalHalfWidth + 5 and not emergency then
+        if math.abs(lateralError) > 0.5 then
+            hum:Move(goalRight * (lateralError > 0 and 1 or -1), false)
+            tracking = true
+        else
+            stopTracking()
+        end
+        return
+    end
+
     local ping = 0
     pcall(function() ping = player:GetNetworkPing() end)
 
     local baseLead = high and CFG.LeadHigh or CFG.LeadLow
     if speed > 70 then baseLead = baseLead + 0.05 end
     if rapidShot then baseLead = baseLead + 0.10 end  -- habilidad: estirada con mas antelacion
+    if curveStrong then baseLead = baseLead + CFG.CurveLeadBonus end  -- el efecto sigue llevando la bola mas alla del punto previsto
     -- Esquinas lejanas: empezar la estirada antes para llegar al balon
     if lateralError > 10 or lateralError < -10 then baseLead = baseLead + 0.08 end
 
@@ -676,7 +714,7 @@ local verTag = Instance.new("TextLabel")
 verTag.Size = UDim2.new(0, 110, 0, 18)
 verTag.Position = UDim2.new(1, -146, 0, 13)
 verTag.BackgroundTransparency = 1
-verTag.Text = "v1.7-RAYO"
+verTag.Text = "v1.8-TRIVELA"
 verTag.TextColor3 = Color3.fromRGB(130, 190, 255)
 verTag.Font = Enum.Font.GothamBold
 verTag.TextSize = 12
