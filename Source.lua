@@ -1,4 +1,4 @@
--- Misisipi AutoGK v1.3-REFLEJOS (anti amague palo arriba + reaccion rapida + curvas medias)
+-- Misisipi AutoGK v1.4-ELITE (anti amagues + reaccion rapida + curvas + UI moderna animada)
 -- Key: KEY-PREMUIN-MISIAUTOGK-SK8ZX
 -- Repo: https://github.com/hfcmisisipi-bot/misisipi-autogk
 -- Load: loadstring(game:HttpGet("https://raw.githubusercontent.com/hfcmisisipi-bot/misisipi-autogk/main/Source.lua"))()
@@ -260,9 +260,14 @@ local function executeDive(hrp, hum, ball, target, now, isEmergency)
     -- Timer de seguridad para liberar el busy si algo falla
     local safeTimer = task.delay(0.8, function() if token == actionToken then busy = false end end)
 
-    local high = (target - hrp.Position).Y >= CFG.HighThreshold
-    local bvel = ball.AssemblyLinearVelocity
-    local isFast = Vector3.new(bvel.X, 0, vel.Z).Magnitude > CFG.FastSpeed
+    -- Blindaje: NADA puede romper executeDive antes de la estirada
+    -- (un error aqui bloqueaba el GK 0.8s sin tirarse nunca)
+    local high, isFast = false, false
+    pcall(function()
+        high = (target - hrp.Position).Y >= CFG.HighThreshold
+        local bvel = ball.AssemblyLinearVelocity
+        isFast = Vector3.new(bvel.X, 0, bvel.Z).Magnitude > CFG.FastSpeed
+    end)
 
     setStatus(high and "Clavada Alta" or "Clavada Baja")
 
@@ -476,97 +481,327 @@ local function updateGK()
 end
 
 -- ==========================================
--- UI (Interfaz Ocultable)
+-- UI ELITE v1.4 (moderna, elegante, animada)
 -- ==========================================
+local TweenService = game:GetService("TweenService")
+
 local gui = Instance.new("ScreenGui")
 gui.Name = "Misisipi AutoGK ULTRA"
 gui.ResetOnSpawn = false
 gui.Parent = player:WaitForChild("PlayerGui")
 
+local function round(inst, r)
+    local c = Instance.new("UICorner")
+    c.CornerRadius = UDim.new(0, r)
+    c.Parent = inst
+    return c
+end
+
+local function stroke(inst, color, transp, thick)
+    local s = Instance.new("UIStroke")
+    s.Color = color
+    s.Transparency = transp
+    s.Thickness = thick or 1
+    s.Parent = inst
+    return s
+end
+
+local function grad2(inst, c1, c2)
+    local g = Instance.new("UIGradient")
+    g.Color = ColorSequence.new(c1, c2)
+    g.Parent = inst
+    return g
+end
+
+-- Ventana principal (entra con animacion al cargar)
 local frame = Instance.new("Frame")
-frame.Size = UDim2.new(0, 300, 0, 200)
-frame.Position = UDim2.new(0.5, -150, 0.2, 0)
-frame.BackgroundColor3 = Color3.fromRGB(20, 25, 35)
+frame.Size = UDim2.new(0, 320, 0, 270)
+frame.Position = UDim2.new(0.5, -160, 0.22, 0)
+frame.BackgroundColor3 = Color3.fromRGB(13, 16, 26)
+frame.BackgroundTransparency = 0.35
 frame.Active = true
 frame.Parent = gui
-Instance.new("UICorner").Parent = frame
+round(frame, 16)
+stroke(frame, Color3.fromRGB(70, 110, 200), 0.45, 1.5)
 
+local entrance = Instance.new("UIScale")
+entrance.Scale = 0.5
+entrance.Parent = frame
+TweenService:Create(entrance, TweenInfo.new(0.5, Enum.EasingStyle.Back, Enum.EasingDirection.Out), {Scale = 1}):Play()
+TweenService:Create(frame, TweenInfo.new(0.4, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), {BackgroundTransparency = 0.05}):Play()
+
+-- Titulo con degradado cyan -> violeta
 local title = Instance.new("TextLabel")
-title.Size = UDim2.new(1, -40, 0, 40)
-title.Position = UDim2.new(0, 10, 0, 0)
+title.Size = UDim2.new(1, -160, 0, 32)
+title.Position = UDim2.new(0, 14, 0, 6)
 title.BackgroundTransparency = 1
-title.Text = "Misisipi AutoGK v1.3-REFLEJOS"
-title.TextColor3 = Color3.fromRGB(100, 200, 255)
-title.Font = Enum.Font.GothamBold
-title.TextSize = 18
+title.Text = "MISISIP AUTOGK"
+title.TextColor3 = Color3.fromRGB(255, 255, 255)
+title.Font = Enum.Font.GothamBlack
+title.TextSize = 19
 title.TextXAlignment = Enum.TextXAlignment.Left
 title.Parent = frame
+grad2(title, Color3.fromRGB(80, 220, 255), Color3.fromRGB(170, 110, 255))
+
+local verTag = Instance.new("TextLabel")
+verTag.Size = UDim2.new(0, 92, 0, 18)
+verTag.Position = UDim2.new(1, -136, 0, 13)
+verTag.BackgroundTransparency = 1
+verTag.Text = "v1.4-ELITE"
+verTag.TextColor3 = Color3.fromRGB(130, 190, 255)
+verTag.Font = Enum.Font.GothamBold
+verTag.TextSize = 12
+verTag.TextXAlignment = Enum.TextXAlignment.Right
+verTag.Parent = frame
 
 local closeBtn = Instance.new("TextButton")
-closeBtn.Size = UDim2.new(0, 30, 0, 30)
-closeBtn.Position = UDim2.new(1, -35, 0, 5)
-closeBtn.BackgroundColor3 = Color3.fromRGB(200, 50, 50)
+closeBtn.Size = UDim2.new(0, 26, 0, 26)
+closeBtn.Position = UDim2.new(1, -34, 0, 6)
+closeBtn.BackgroundColor3 = Color3.fromRGB(210, 55, 70)
 closeBtn.Text = "X"
-closeBtn.TextColor3 = Color3.new(1,1,1)
+closeBtn.TextColor3 = Color3.new(1, 1, 1)
 closeBtn.Font = Enum.Font.GothamBold
+closeBtn.TextSize = 13
+closeBtn.AutoButtonColor = false
 closeBtn.Parent = frame
-Instance.new("UICorner").Parent = closeBtn
+round(closeBtn, 8)
+
+-- Linea de acento
+local accent = Instance.new("Frame")
+accent.Size = UDim2.new(1, -28, 0, 3)
+accent.Position = UDim2.new(0, 14, 0, 42)
+accent.BackgroundColor3 = Color3.fromRGB(0, 190, 255)
+accent.BorderSizePixel = 0
+accent.Parent = frame
+round(accent, 2)
+grad2(accent, Color3.fromRGB(0, 190, 255), Color3.fromRGB(150, 80, 255))
+
+-- ---------- PANEL DE BLOQUEO ----------
+local lockPanel = Instance.new("Frame")
+lockPanel.Name = "LockPanel"
+lockPanel.Size = UDim2.new(1, 0, 1, -56)
+lockPanel.Position = UDim2.new(0, 0, 0, 54)
+lockPanel.BackgroundTransparency = 1
+lockPanel.Parent = frame
 
 local keyBox = Instance.new("TextBox")
-keyBox.Size = UDim2.new(0.8, 0, 0, 35)
-keyBox.Position = UDim2.new(0.1, 0, 0.25, 0)
-keyBox.BackgroundColor3 = Color3.fromRGB(40, 50, 65)
-keyBox.TextColor3 = Color3.new(1,1,1)
-keyBox.PlaceholderText = "Key"
+keyBox.Size = UDim2.new(1, -28, 0, 38)
+keyBox.Position = UDim2.new(0, 14, 0, 10)
+keyBox.BackgroundColor3 = Color3.fromRGB(24, 30, 48)
+keyBox.TextColor3 = Color3.new(1, 1, 1)
+keyBox.PlaceholderText = "Ingresa tu key..."
+keyBox.PlaceholderColor3 = Color3.fromRGB(115, 125, 160)
 keyBox.Text = ""
-keyBox.Parent = frame
+keyBox.Font = Enum.Font.Gotham
+keyBox.TextSize = 14
+keyBox.ClearTextOnFocus = false
+keyBox.Parent = lockPanel
+round(keyBox, 10)
+stroke(keyBox, Color3.fromRGB(70, 110, 200), 0.6)
 
-local btn = Instance.new("TextButton")
-btn.Size = UDim2.new(0.8, 0, 0, 35)
-btn.Position = UDim2.new(0.1, 0, 0.45, 0)
-btn.BackgroundColor3 = Color3.fromRGB(40, 100, 180)
-btn.Text = "DESBLOQUEAR"
-btn.TextColor3 = Color3.new(1,1,1)
-btn.Parent = frame
+local unlockBtn = Instance.new("TextButton")
+unlockBtn.Size = UDim2.new(1, -28, 0, 40)
+unlockBtn.Position = UDim2.new(0, 14, 0, 58)
+unlockBtn.BackgroundColor3 = Color3.fromRGB(30, 90, 220)
+unlockBtn.Text = "DESBLOQUEAR"
+unlockBtn.TextColor3 = Color3.new(1, 1, 1)
+unlockBtn.Font = Enum.Font.GothamBold
+unlockBtn.TextSize = 15
+unlockBtn.AutoButtonColor = false
+unlockBtn.Parent = lockPanel
+round(unlockBtn, 10)
+grad2(unlockBtn, Color3.fromRGB(25, 105, 240), Color3.fromRGB(125, 70, 245))
+local unlockStroke = stroke(unlockBtn, Color3.fromRGB(150, 190, 255), 0.4)
+
+-- ---------- PANEL DEL MENU ----------
+local menuPanel = Instance.new("Frame")
+menuPanel.Name = "MenuPanel"
+menuPanel.Size = UDim2.new(1, 0, 1, -56)
+menuPanel.Position = UDim2.new(0, 0, 0, 54)
+menuPanel.BackgroundTransparency = 1
+menuPanel.Visible = false
+menuPanel.Parent = frame
+local menuScale = Instance.new("UIScale")
+menuScale.Scale = 1
+menuScale.Parent = menuPanel
 
 local toggle = Instance.new("TextButton")
-toggle.Size = UDim2.new(0.8, 0, 0, 35)
-toggle.Position = UDim2.new(0.1, 0, 0.45, 0)
-toggle.BackgroundColor3 = Color3.fromRGB(40, 50, 65)
+toggle.Size = UDim2.new(1, -28, 0, 46)
+toggle.Position = UDim2.new(0, 14, 0, 8)
+toggle.BackgroundColor3 = Color3.fromRGB(30, 36, 56)
 toggle.Text = "AUTO GK: OFF"
-toggle.Visible = false
-toggle.TextColor3 = Color3.new(1,1,1)
-toggle.Parent = frame
+toggle.TextColor3 = Color3.new(1, 1, 1)
+toggle.Font = Enum.Font.GothamBold
+toggle.TextSize = 16
+toggle.AutoButtonColor = false
+toggle.Parent = menuPanel
+round(toggle, 12)
+stroke(toggle, Color3.fromRGB(90, 110, 150), 0.5)
 
 local fixBtn = Instance.new("TextButton")
-fixBtn.Size = UDim2.new(0.8, 0, 0, 35)
-fixBtn.Position = UDim2.new(0.1, 0, 0.70, 0)
-fixBtn.BackgroundColor3 = Color3.fromRGB(40, 100, 180)
+fixBtn.Size = UDim2.new(1, -28, 0, 38)
+fixBtn.Position = UDim2.new(0, 14, 0, 64)
+fixBtn.BackgroundColor3 = Color3.fromRGB(25, 70, 175)
 fixBtn.Text = "FIJAR ARCO"
-fixBtn.Visible = false
-fixBtn.TextColor3 = Color3.new(1,1,1)
-fixBtn.Parent = frame
+fixBtn.TextColor3 = Color3.new(1, 1, 1)
+fixBtn.Font = Enum.Font.GothamBold
+fixBtn.TextSize = 14
+fixBtn.AutoButtonColor = false
+fixBtn.Parent = menuPanel
+round(fixBtn, 10)
+grad2(fixBtn, Color3.fromRGB(25, 95, 210), Color3.fromRGB(65, 65, 215))
+local fixStroke = stroke(fixBtn, Color3.fromRGB(130, 170, 255), 0.4)
 
+local tipLabel = Instance.new("TextLabel")
+tipLabel.Size = UDim2.new(1, -28, 0, 60)
+tipLabel.Position = UDim2.new(0, 14, 0, 110)
+tipLabel.BackgroundTransparency = 1
+tipLabel.Text = "K: ocultar el menu\nFija el arco de pie en la linea de gol"
+tipLabel.TextColor3 = Color3.fromRGB(130, 145, 180)
+tipLabel.Font = Enum.Font.Gotham
+tipLabel.TextSize = 12
+tipLabel.TextWrapped = true
+tipLabel.Parent = menuPanel
+
+-- ---------- PANEL DE CARGA (animacion epica) ----------
+local loadingPanel = Instance.new("Frame")
+loadingPanel.Name = "LoadingPanel"
+loadingPanel.Size = UDim2.new(1, 0, 1, 0)
+loadingPanel.BackgroundColor3 = Color3.fromRGB(13, 16, 26)
+loadingPanel.BackgroundTransparency = 0.02
+loadingPanel.Visible = false
+loadingPanel.Parent = frame
+round(loadingPanel, 16)
+
+local spinner = Instance.new("Frame")
+spinner.Size = UDim2.new(0, 36, 0, 36)
+spinner.Position = UDim2.new(0.5, -18, 0, 26)
+spinner.BackgroundTransparency = 1
+spinner.Parent = loadingPanel
+
+local spinDot = Instance.new("Frame")
+spinDot.Size = UDim2.new(0, 36, 0, 5)
+spinDot.Position = UDim2.new(0, 0, 0.5, -2.5)
+spinDot.BackgroundColor3 = Color3.fromRGB(0, 190, 255)
+spinDot.BorderSizePixel = 0
+spinDot.Parent = spinner
+round(spinDot, 3)
+grad2(spinDot, Color3.fromRGB(0, 190, 255), Color3.fromRGB(150, 80, 255))
+
+local logo = Instance.new("TextLabel")
+logo.Size = UDim2.new(1, 0, 0, 34)
+logo.Position = UDim2.new(0, 0, 0, 76)
+logo.BackgroundTransparency = 1
+logo.Text = "MISISIP AUTOGK"
+logo.TextColor3 = Color3.new(1, 1, 1)
+logo.Font = Enum.Font.GothamBlack
+logo.TextSize = 23
+logo.Parent = loadingPanel
+grad2(logo, Color3.fromRGB(80, 220, 255), Color3.fromRGB(170, 110, 255))
+
+local loadText = Instance.new("TextLabel")
+loadText.Size = UDim2.new(1, 0, 0, 22)
+loadText.Position = UDim2.new(0, 0, 0, 112)
+loadText.BackgroundTransparency = 1
+loadText.Text = "CARGANDO"
+loadText.TextColor3 = Color3.fromRGB(205, 225, 255)
+loadText.Font = Enum.Font.GothamBold
+loadText.TextSize = 14
+loadText.Parent = loadingPanel
+
+local stepText = Instance.new("TextLabel")
+stepText.Size = UDim2.new(1, 0, 0, 18)
+stepText.Position = UDim2.new(0, 0, 0, 132)
+stepText.BackgroundTransparency = 1
+stepText.Text = ""
+stepText.TextColor3 = Color3.fromRGB(140, 160, 200)
+stepText.Font = Enum.Font.Gotham
+stepText.TextSize = 12
+stepText.Parent = loadingPanel
+
+local barBG = Instance.new("Frame")
+barBG.Size = UDim2.new(1, -64, 0, 8)
+barBG.Position = UDim2.new(0, 32, 0, 166)
+barBG.BackgroundColor3 = Color3.fromRGB(30, 38, 60)
+barBG.BorderSizePixel = 0
+barBG.Parent = loadingPanel
+round(barBG, 4)
+
+local barFill = Instance.new("Frame")
+barFill.Size = UDim2.new(0, 0, 1, 0)
+barFill.BackgroundColor3 = Color3.fromRGB(0, 190, 255)
+barFill.BorderSizePixel = 0
+barFill.Parent = barBG
+round(barFill, 4)
+grad2(barFill, Color3.fromRGB(0, 190, 255), Color3.fromRGB(150, 80, 255))
+
+-- Estado (abajo de todo)
 statusLabel = Instance.new("TextLabel")
-statusLabel.Size = UDim2.new(1, 0, 0, 30)
-statusLabel.Position = UDim2.new(0, 0, 0.85, 0)
+statusLabel.Size = UDim2.new(1, -24, 0, 22)
+statusLabel.Position = UDim2.new(0, 12, 1, -30)
 statusLabel.BackgroundTransparency = 1
 statusLabel.Text = "Esperando Key..."
-statusLabel.TextColor3 = Color3.fromRGB(150, 255, 150)
+statusLabel.TextColor3 = Color3.fromRGB(150, 255, 170)
+statusLabel.Font = Enum.Font.Gotham
+statusLabel.TextSize = 13
 statusLabel.Parent = frame
 
 local showHint = Instance.new("TextLabel")
-showHint.Size = UDim2.new(0, 200, 0, 30)
-showHint.Position = UDim2.new(0, 10, 1, -40)
-showHint.BackgroundColor3 = Color3.fromRGB(20, 25, 35)
-showHint.BackgroundTransparency = 0.5
-showHint.Text = "Presiona [K] para abrir el menú"
-showHint.TextColor3 = Color3.fromRGB(255, 255, 255)
+showHint.Size = UDim2.new(0, 210, 0, 30)
+showHint.Position = UDim2.new(0, 12, 1, -42)
+showHint.BackgroundColor3 = Color3.fromRGB(13, 16, 26)
+showHint.BackgroundTransparency = 0.25
+showHint.Text = " [K] Abrir menu"
+showHint.TextColor3 = Color3.fromRGB(235, 242, 255)
+showHint.Font = Enum.Font.GothamBold
+showHint.TextSize = 13
 showHint.Visible = false
 showHint.Parent = gui
-Instance.new("UICorner").Parent = showHint
+round(showHint, 10)
+stroke(showHint, Color3.fromRGB(70, 110, 200), 0.5)
 
--- Arrastre
+-- ---------- SECUENCIA DE CARGA AL PONER LA KEY ----------
+local function playUnlockSequence()
+    lockPanel.Visible = false
+    loadingPanel.Visible = true
+    barFill.Size = UDim2.new(0, 0, 1, 0)
+    spinner.Rotation = 0
+    local spinTween = TweenService:Create(spinner, TweenInfo.new(0.9, Enum.EasingStyle.Linear, Enum.EasingDirection.Out, -1), {Rotation = 360})
+    spinTween:Play()
+    setStatus("Cargando...")
+    task.spawn(function()
+        local dotLoop = true
+        task.spawn(function()
+            local dots = 0
+            while dotLoop do
+                dots = (dots % 3) + 1
+                loadText.Text = "CARGANDO" .. string.rep(".", dots)
+                task.wait(0.28)
+            end
+        end)
+        local steps = {
+            {0.32, "Validando key...", 0.32},
+            {0.66, "Cargando reflejos...", 0.32},
+            {1.0, "Activando modo elite...", 0.38},
+        }
+        for _, st in ipairs(steps) do
+            stepText.Text = st[2]
+            TweenService:Create(barFill, TweenInfo.new(st[3], Enum.EasingStyle.Quad, Enum.EasingDirection.Out), {Size = UDim2.new(st[1], 0, 1, 0)}):Play()
+            task.wait(st[3] + 0.05)
+        end
+        dotLoop = false
+        spinTween:Cancel()
+        loadText.Text = "LISTO"
+        task.wait(0.18)
+        loadingPanel.Visible = false
+        menuPanel.Visible = true
+        menuScale.Scale = 0.5
+        TweenService:Create(menuScale, TweenInfo.new(0.55, Enum.EasingStyle.Back, Enum.EasingDirection.Out), {Scale = 1}):Play()
+        setStatus("Desbloqueado - Activa el Auto GK")
+    end)
+end
+
+-- ---------- ARRASTRE ----------
 local dragging, dragInput, dragStart, startPos
 frame.InputBegan:Connect(function(input)
     if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
@@ -605,17 +840,30 @@ local function hideGui()
     end)
 end
 
-closeBtn.MouseButton1Click:Connect(hideGui)
-
-btn.MouseButton1Click:Connect(function()
+-- ---------- EVENTOS ----------
+local function tryUnlock()
     if keyBox.Text:upper() == KEY then
         unlocked = true
-        keyBox.Visible = false
-        btn.Visible = false
-        toggle.Visible = true
-        fixBtn.Visible = true
-        setStatus("Desbloqueado")
+        playUnlockSequence()
+    else
+        setStatus("Key incorrecta")
+        statusLabel.TextColor3 = Color3.fromRGB(255, 120, 120)
+        task.spawn(function()
+            local orig = frame.Position
+            for i = 1, 6 do
+                frame.Position = orig + UDim2.new(0, (i % 2 == 0) and 7 or -7, 0, 0)
+                task.wait(0.035)
+            end
+            frame.Position = orig
+            task.wait(1.5)
+            statusLabel.TextColor3 = Color3.fromRGB(150, 255, 170)
+        end)
     end
+end
+
+unlockBtn.MouseButton1Click:Connect(tryUnlock)
+keyBox.FocusLost:Connect(function(enter)
+    if enter then tryUnlock() end
 end)
 
 toggle.MouseButton1Click:Connect(function()
@@ -623,20 +871,43 @@ toggle.MouseButton1Click:Connect(function()
     if active then
         lockGoal()
         toggle.Text = "AUTO GK: ON"
-        toggle.BackgroundColor3 = Color3.fromRGB(40, 150, 80)
+        TweenService:Create(toggle, TweenInfo.new(0.25, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), {BackgroundColor3 = Color3.fromRGB(25, 165, 85)}):Play()
     else
         cancelActions()
         toggle.Text = "AUTO GK: OFF"
-        toggle.BackgroundColor3 = Color3.fromRGB(40, 50, 65)
+        TweenService:Create(toggle, TweenInfo.new(0.25, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), {BackgroundColor3 = Color3.fromRGB(30, 36, 56)}):Play()
     end
 end)
 
 fixBtn.MouseButton1Click:Connect(lockGoal)
+
+-- Efectos hover
+unlockBtn.MouseEnter:Connect(function()
+    TweenService:Create(unlockStroke, TweenInfo.new(0.15), {Transparency = 0}):Play()
+end)
+unlockBtn.MouseLeave:Connect(function()
+    TweenService:Create(unlockStroke, TweenInfo.new(0.15), {Transparency = 0.4}):Play()
+end)
+fixBtn.MouseEnter:Connect(function()
+    TweenService:Create(fixStroke, TweenInfo.new(0.15), {Transparency = 0}):Play()
+end)
+fixBtn.MouseLeave:Connect(function()
+    TweenService:Create(fixStroke, TweenInfo.new(0.15), {Transparency = 0.4}):Play()
+end)
+closeBtn.MouseEnter:Connect(function()
+    TweenService:Create(closeBtn, TweenInfo.new(0.15), {BackgroundColor3 = Color3.fromRGB(240, 95, 105)}):Play()
+end)
+closeBtn.MouseLeave:Connect(function()
+    TweenService:Create(closeBtn, TweenInfo.new(0.15), {BackgroundColor3 = Color3.fromRGB(210, 55, 70)}):Play()
+end)
+
+closeBtn.MouseButton1Click:Connect(hideGui)
+
 player.CharacterAdded:Connect(function()
     active = false
     cancelActions()
     toggle.Text = "AUTO GK: OFF"
-    toggle.BackgroundColor3 = Color3.fromRGB(40, 50, 65)
+    toggle.BackgroundColor3 = Color3.fromRGB(30, 36, 56)
 end)
 
 -- ==========================================
