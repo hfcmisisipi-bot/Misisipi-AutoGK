@@ -1,4 +1,4 @@
--- Misisipi AutoGK v1.4-ELITE (anti amagues + reaccion rapida + curvas + UI moderna animada)
+-- Misisipi AutoGK v1.5-CLUTCH (anti amague aereo + reset por golpe + curvas + UI animada)
 -- Key: KEY-PREMUIN-MISIAUTOGK-SK8ZX
 -- Repo: https://github.com/hfcmisisipi-bot/misisipi-autogk
 -- Load: loadstring(game:HttpGet("https://raw.githubusercontent.com/hfcmisisipi-bot/misisipi-autogk/main/Source.lua"))()
@@ -42,8 +42,15 @@ local CFG = {
     -- Anti curvas cerradas (efecto Magnus)
     CurveShiftThreshold = 2.0,  -- (antes 3.0) detecta tambien curvas medias
     CurveStableFrames = 2,      -- frames estables consecutivos para confiar en la prediccion
-    MagnusBoost = 1.45,         -- (antes 1.25) proyecta mas fuerte la curva en la prediccion
-    HomeTolerance = 4,          -- studs del centro: si queda mas lejos, volver a la linea
+    MagnusBoost = 1.55,        -- (antes 1.45) proyecta mas fuerte la curva en la prediccion
+    HomeTolerance = 4,         -- studs del centro: si queda mas lejos, volver a la linea
+
+    -- Anti amague con control aereo (v1.5)
+    KickResetSpeed = 20,       -- cambio brusco de velocidad = nuevo toque: reset de historial
+    PossessionRadius = 7,      -- rival a <= 7 studs del balon = posesion: NO tirarse
+    PossessionTight = 4.5,     -- rival pegadisimo: no tirarse aunque la bola vaya rapida
+    PossessionSpeedMax = 30,   -- por debajo de esto la bola esta "en control", no viajando
+    MinDiveSpeed = 14,         -- bola libre y lenta: acompanar, no gastar la estirada
 }
 
 local active = false
@@ -58,6 +65,8 @@ local posHistory = {}
 local lastDive = -math.huge
 local actionToken, heldKeys = 0, {}
 local connections, statusLabel = {}, nil
+
+local lastBallVel = Vector3.zero
 
 -- Estado de curva (anti curvas cerradas)
 local curveAccel = Vector3.zero
@@ -169,6 +178,23 @@ local function ballHeld(ball)
         end
     end
     return false
+end
+
+-- Distancia del rival mas cercano al balon (para detectar posesion / amagues)
+local function nearestRivalDist(ball)
+    local bpos = ball.Position
+    local best = math.huge
+    for _, pl in ipairs(Players:GetPlayers()) do
+        if pl ~= player then
+            local char = pl.Character
+            local h = char and char:FindFirstChild("HumanoidRootPart")
+            if h then
+                local d = (h.Position - bpos).Magnitude
+                if d < best then best = d end
+            end
+        end
+    end
+    return best
 end
 
 -- PREDICCION OPTIMIZADA
@@ -354,6 +380,19 @@ local function updateGK()
         return
     end
 
+    -- DETECCION DE GOLPE: un toque fuerte cambia la velocidad de golpe.
+    -- Sin este reset, el historial queda lleno de muestras del regate/amague
+    -- y la curva se predice con basura -> estiradas al lado equivocado.
+    local velNow = ball.AssemblyLinearVelocity
+    if (velNow - lastBallVel).Magnitude > CFG.KickResetSpeed then
+        posHistory = { { pos = ball.Position, time = now } }
+        curveAccel = Vector3.zero
+        lastPredictedX = nil
+        stableFrames = 0
+        curveUnstable = false
+    end
+    lastBallVel = velNow
+
     table.insert(posHistory, { pos = ball.Position, time = now })
     if #posHistory > 6 then table.remove(posHistory, 1) end
 
@@ -370,6 +409,22 @@ local function updateGK()
     local lateralError = (crossing - hrp.Position):Dot(goalRight)
     local high = (crossing.Y - hrp.Position.Y) >= CFG.HighThreshold
     local vel = ball.AssemblyLinearVelocity
+    local speed = Vector3.new(vel.X, 0, vel.Z).Magnitude
+
+    -- GUARDA ANTI AMAGUE AEREO (posesion rival)
+    -- El rival lleva la bola o se la esta jugando en el aire: la trayectoria
+    -- apunta al arco un instante pero el rival sigue tocandola. Si nos tiramos
+    -- ahi, el arco queda abierto y la meten facil. Solo seguir de costado.
+    local rivalDist = nearestRivalDist(ball)
+    if rivalDist <= CFG.PossessionRadius and (speed < CFG.PossessionSpeedMax or rivalDist <= CFG.PossessionTight) then
+        if math.abs(lateralError) > 0.5 then
+            hum:Move(goalRight * (lateralError > 0 and 1 or -1), false)
+            tracking = true
+        else
+            stopTracking()
+        end
+        return
+    end
 
     -- ESTABILIDAD DE PREDICCION (anti curvas cerradas)
     -- Si el punto de cruce sigue moviendose entre frames, la curva Magnus esta
@@ -428,13 +483,24 @@ local function updateGK()
         emergency = true
     end
 
-    local speed = Vector3.new(vel.X, 0, vel.Z).Magnitude
     local distToGoal = (ball.Position - goalPos).Magnitude
 
     -- Filtro anti-regate (no tirarse en medio campo)
     -- Override: si la pelota ya viaja al arco con velocidad real, no bloquear
     local toGoalSpeed = Vector3.new(vel.X, 0, vel.Z):Dot(goalFwd)
     if distToGoal > 55 and speed < 45 and toGoalSpeed < 20 and not emergency then
+        if math.abs(lateralError) > 0.5 then
+            hum:Move(goalRight * (lateralError > 0 and 1 or -1), false)
+            tracking = true
+        else
+            stopTracking()
+        end
+        return
+    end
+
+    -- Bola libre pero lenta: acompanarla de pie, no gastar la estirada.
+    -- Excepcion: picado cayendo fuerte (vel.Y <= -14) = si estirarse.
+    if speed < CFG.MinDiveSpeed and vel.Y > -14 and not emergency then
         if math.abs(lateralError) > 0.5 then
             hum:Move(goalRight * (lateralError > 0 and 1 or -1), false)
             tracking = true
@@ -481,7 +547,7 @@ local function updateGK()
 end
 
 -- ==========================================
--- UI ELITE v1.4 (moderna, elegante, animada)
+-- UI ELITE v1.5 (moderna, elegante, animada)
 -- ==========================================
 local TweenService = game:GetService("TweenService")
 
@@ -544,10 +610,10 @@ title.Parent = frame
 grad2(title, Color3.fromRGB(80, 220, 255), Color3.fromRGB(170, 110, 255))
 
 local verTag = Instance.new("TextLabel")
-verTag.Size = UDim2.new(0, 92, 0, 18)
-verTag.Position = UDim2.new(1, -136, 0, 13)
+verTag.Size = UDim2.new(0, 110, 0, 18)
+verTag.Position = UDim2.new(1, -146, 0, 13)
 verTag.BackgroundTransparency = 1
-verTag.Text = "v1.4-ELITE"
+verTag.Text = "v1.5-CLUTCH"
 verTag.TextColor3 = Color3.fromRGB(130, 190, 255)
 verTag.Font = Enum.Font.GothamBold
 verTag.TextSize = 12
@@ -782,7 +848,7 @@ local function playUnlockSequence()
         local steps = {
             {0.32, "Validando key...", 0.32},
             {0.66, "Cargando reflejos...", 0.32},
-            {1.0, "Activando modo elite...", 0.38},
+            {1.0, "Activando modo clutch...", 0.38},
         }
         for _, st in ipairs(steps) do
             stepText.Text = st[2]
